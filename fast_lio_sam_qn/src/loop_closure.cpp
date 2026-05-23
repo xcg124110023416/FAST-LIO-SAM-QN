@@ -229,3 +229,8 @@ int LoopClosure::getClosestKeyframeidx()
 {
     return closest_keyframe_idx_;
 }
+
+bool LoopClosure::isEnabled() const
+{
+    return config_.enable_loop_closure_;
+}

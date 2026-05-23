@@ -10,15 +10,17 @@ FastLioSamQn::FastLioSamQn(const ros::NodeHandle &n_private):
     auto &qc = lc_config.quatro_config_;
     /* basic */
     nh_.param<std::string>("/basic/map_frame", map_frame_, "map");
+    nh_.param<std::string>("/basic/realtime_tf_child_frame", realtime_tf_child_frame_, "sam_base_footprint");
     nh_.param<double>("/basic/loop_update_hz", loop_update_hz, 1.0);
     nh_.param<double>("/basic/vis_hz", vis_hz, 0.5);
     nh_.param<double>("/save_voxel_resolution", voxel_res_, 0.3);
     nh_.param<double>("/quatro_nano_gicp_voxel_resolution", lc_config.voxel_res_, 0.3);
     /* keyframe */
     nh_.param<double>("/keyframe/keyframe_threshold", keyframe_thr_, 1.0);
-    nh_.param<int>("/keyframe/nusubmap_keyframes", lc_config.num_submap_keyframes_, 5);
+    nh_.param<int>("/keyframe/num_submap_keyframes", lc_config.num_submap_keyframes_, 5);
     nh_.param<bool>("/keyframe/enable_submap_matching", lc_config.enable_submap_matching_, false);
     /* loop */
+    nh_.param<bool>("/loop/enable", lc_config.enable_loop_closure_, true);
     nh_.param<double>("/loop/loop_detection_radius", lc_config.loop_detection_radius_, 15.0);
     nh_.param<double>("/loop/loop_detection_timediff_threshold", lc_config.loop_detection_timediff_threshold_, 10.0);
     gc.max_corr_dist_ = lc_config.loop_detection_radius_ * 1.5;
@@ -35,14 +37,14 @@ FastLioSamQn::FastLioSamQn(const ros::NodeHandle &n_private):
     nh_.param<bool>("/quatro/enable", lc_config.enable_quatro_, false);
     nh_.param<bool>("/quatro/optimize_matching", qc.use_optimized_matching_, true);
     nh_.param<double>("/quatro/distance_threshold", qc.quatro_distance_threshold_, 30.0);
-    nh_.param<int>("/quatro/max_nucorrespondences", qc.quatro_max_num_corres_, 200);
+    nh_.param<int>("/quatro/max_correspondences", qc.quatro_max_num_corres_, 200);
     nh_.param<double>("/quatro/fpfh_normal_radius", qc.fpfh_normal_radius_, 0.3);
     nh_.param<double>("/quatro/fpfh_radius", qc.fpfh_radius_, 0.5);
     nh_.param<bool>("/quatro/estimating_scale", qc.estimat_scale_, false);
     nh_.param<double>("/quatro/noise_bound", qc.noise_bound_, 0.3);
     nh_.param<double>("/quatro/rotation/gnc_factor", qc.rot_gnc_factor_, 1.4);
     nh_.param<double>("/quatro/rotation/rot_cost_diff_threshold", qc.rot_cost_diff_thr_, 0.0001);
-    nh_.param<int>("/quatro/rotation/numax_iter", qc.quatro_max_iter_, 50);
+    nh_.param<int>("/quatro/rotation/num_max_iter", qc.quatro_max_iter_, 50);
     /* results */
     nh_.param<bool>("/result/save_map_bag", save_map_bag_, false);
     nh_.param<bool>("/result/save_map_pcd", save_map_pcd_, false);
@@ -97,9 +99,9 @@ void FastLioSamQn::odomPcdCallback(const nav_msgs::OdometryConstPtr &odom_msg,
         current_frame_.pose_corrected_eig_ = last_corrected_pose_ * odom_delta_;
         realtime_pose_pub_.publish(poseEigToPoseStamped(current_frame_.pose_corrected_eig_, map_frame_));
         broadcaster_.sendTransform(tf::StampedTransform(poseEigToROSTf(current_frame_.pose_corrected_eig_),
-                                                        ros::Time::now(),
+                                                        odom_msg->header.stamp,
                                                         map_frame_,
-                                                        "robot"));
+                                                        realtime_tf_child_frame_));
     }
     corrected_current_pcd_pub_.publish(pclToPclRos(transformPcd(current_frame_.pcd_, current_frame_.pose_corrected_eig_), map_frame_));
 
@@ -202,8 +204,13 @@ void FastLioSamQn::odomPcdCallback(const nav_msgs::OdometryConstPtr &odom_msg,
 
 void FastLioSamQn::loopTimerFunc(const ros::TimerEvent &event)
 {
+    if (!loop_closure_->isEnabled() || !is_initialized_ || keyframes_.empty())
+    {
+        return;
+    }
+
     auto &latest_keyframe = keyframes_.back();
-    if (!is_initialized_ || keyframes_.empty() || latest_keyframe.processed_)
+    if (latest_keyframe.processed_)
     {
         return;
     }
@@ -327,6 +334,14 @@ void FastLioSamQn::visTimerFunc(const ros::TimerEvent &event)
 void FastLioSamQn::saveFlagCallback(const std_msgs::String::ConstPtr &msg)
 {
     std::string save_dir = msg->data != "" ? msg->data : package_path_;
+    {
+        std::lock_guard<std::mutex> lock(keyframes_mutex_);
+        if (keyframes_.empty())
+        {
+            ROS_WARN("[SAM] No keyframes available; skip saving map.");
+            return;
+        }
+    }
 
     // save scans as individual pcd files and poses in KITTI format
     // Delete the scans folder if it exists and create a new one
@@ -414,6 +429,18 @@ void FastLioSamQn::saveFlagCallback(const std_msgs::String::ConstPtr &msg)
 
 FastLioSamQn::~FastLioSamQn()
 {
+    {
+        std::lock_guard<std::mutex> lock(keyframes_mutex_);
+        if (keyframes_.empty())
+        {
+            if (save_map_bag_ || save_map_pcd_)
+            {
+                ROS_WARN("[SAM] No keyframes available; skip saving map.");
+            }
+            return;
+        }
+    }
+
     // save map
     if (save_map_bag_)
     {

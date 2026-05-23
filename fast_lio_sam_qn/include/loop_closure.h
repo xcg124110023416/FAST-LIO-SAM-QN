@@ -51,6 +51,7 @@ struct QuatroConfig
 
 struct LoopClosureConfig
 {
+    bool enable_loop_closure_ = true;
     bool enable_quatro_ = true;
     bool enable_submap_matching_ = true;
     int num_submap_keyframes_ = 10;
@@ -107,6 +108,7 @@ public:
     pcl::PointCloud<PointType> getCoarseAlignedCloud();
     pcl::PointCloud<PointType> getFinalAlignedCloud();
     int getClosestKeyframeidx();
+    bool isEnabled() const;
 };
 
 #endif

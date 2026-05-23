@@ -55,6 +55,7 @@ class FastLioSamQn
 private:
     ///// basic params
     std::string map_frame_;
+    std::string realtime_tf_child_frame_;
     std::string package_path_;
     std::string seq_name_;
     ///// shared data - odom and pcd
