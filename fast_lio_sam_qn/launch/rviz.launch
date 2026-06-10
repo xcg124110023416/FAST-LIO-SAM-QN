@@ -1,0 +1,4 @@
+<launch>
+	<arg name="rviz_config" default="$(find fast_lio_sam_qn)/config/sam_rviz.rviz" />
+	<node pkg="rviz" type="rviz" name="rviz_sam" args="-d $(arg rviz_config)" launch-prefix="nice"/>
+</launch>
